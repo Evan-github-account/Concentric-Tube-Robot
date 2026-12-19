@@ -3,6 +3,11 @@
 Double-click **`run.bat`**. The first run creates `.venv` and installs the
 requirements, then the GUI opens.
 
+![Simulator: Tube Config tab and the 3D view with the loaded Cosserat model](docs/images/screenshot.png)
+
+![Test bench: three tube carriages on linear stages, tip tracked by an OptiTrack motion-capture system](data/Mechanical.png)
+
+
 ## Interface
 
 One window: the tabs are on the left and the 3D view is on the right. Drag in
@@ -207,6 +212,24 @@ robot = ConcentricTubeRobot(loads=Loads(gravity=(0, -9.81, 0), tip_force=(0, 0, 
 * Checked against beam theory (straight tube: gravity sag, tip force, tip moment).
 * Stability S under loads = det of the full shooting Jacobian (equal to the
   load-free S at zero load).
+<p align="center"><img src="paper/figures/schematic.png" width="360" alt="Robot schematic: base frame, carriages (translation beta_i, rotation alpha_i), arc length s, gravity and tip load"></p>
+
+*Robot schematic: carriages translate (beta_i) and rotate (alpha_i) each tube; gravity and the tip load act on the tubes.*
+
+![Solver flowchart: warm start, load-free start, homotopy on the loads, fallbacks, then stability S](paper/figures/flowchart.png)
+
+*How the loaded model is solved: warm start, then load-free start, then homotopy on the loads; the stable branch is kept.*
+
+![Beam check: tip deflection of a straight tube vs tip force, Cosserat model against linear beam theory](paper/figures/beam_sweep.png)
+
+![Load-free vs gravity shapes for three poses, with the tip shift](paper/figures/shapes.png)
+
+![Tip deviation caused by gravity: histogram, vs robot length, and vs mounting angle](paper/figures/gravity_hist.png)
+
+![Median and 5-95 % tip deviation vs mounting angle](paper/figures/mounting.png)
+
+![Workspace samples colored by tip deviation under gravity, side and top views](paper/figures/workspace.png)
+
 * A trained network stores the model it was trained with. With gravity across the
   base z axis, the rotational symmetry no longer holds, so the network then also takes
   alpha1 as input.
@@ -317,6 +340,9 @@ between the tubes; the plan is open loop.
 * **Workspace**: "Color by -> Stability S" shows where the near-snap regions are.
 * If Newton converges to an unstable equilibrium (S < 0), the forward kinematics
   searches for the stable solution that a real robot would settle into.
+
+![Stability S and tip deviation while tube 2 rotates through a snap, load-free and with gravity](paper/figures/stability_sweep.png)
+
 
 ## Notes
 
