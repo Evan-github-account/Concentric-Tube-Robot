@@ -1,0 +1,20 @@
+{
+  "loaded": true,
+  "preset": "Horizontal, gravity +y",
+  "gravity": [
+    0.0,
+    9.81,
+    0.0
+  ],
+  "density": 6450.0,
+  "tip_force": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "tip_moment": [
+    0.0,
+    0.0,
+    0.0
+  ]
+}

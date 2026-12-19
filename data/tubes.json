@@ -1,0 +1,26 @@
+[
+  {
+    "length": 690.0,
+    "curved_length": 120.0,
+    "radius": 106.0,
+    "od": 1.65,
+    "id": 1.2,
+    "E": 58.0
+  },
+  {
+    "length": 508.0,
+    "curved_length": 130.0,
+    "radius": 143.6,
+    "od": 2.2,
+    "id": 1.8,
+    "E": 58.0
+  },
+  {
+    "length": 332.0,
+    "curved_length": 150.0,
+    "radius": 171.5,
+    "od": 3.25,
+    "id": 2.5,
+    "E": 58.0
+  }
+]

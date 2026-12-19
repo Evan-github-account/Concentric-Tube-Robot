@@ -1,0 +1,22 @@
+{
+  "data_seed": "",
+  "hidden": 256,
+  "layers": 3,
+  "activation": "SiLU",
+  "epochs": 300,
+  "batch": 512,
+  "lr": 0.002,
+  "lr_final_ratio": 0.01,
+  "weight_decay": 0.0,
+  "val_frac": 0.1,
+  "w_pos": 1.0,
+  "w_dir": 0.5,
+  "w_S": 0.2,
+  "train_seed": 0,
+  "n_starts": 48,
+  "n_starts_track": 4,
+  "ik_iters": 40,
+  "ik_reg": 0.001,
+  "ik_ang_weight": 50.0,
+  "ik_tol_mm": 0.1
+}
