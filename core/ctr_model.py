@@ -561,37 +561,73 @@ def _load_jacobian(x, r, alpha, beta, s, seg_id, present, kx, kb, kt, segf, n, e
 
 @njit(cache=True)
 def _solve_load(x0, alpha, beta, s, seg_id, present, kx, kb, kt, segf, n, end_idx, F, M,
-                sc, tol, max_iter, segr, wC, wR, wq, hint):
-    """Damped Newton on the n + 5 scaled unknowns of the loaded model."""
+                sc, tol, max_iter, segr, wC, wR, wq, hint, J0):
+    """Damped quasi-Newton on the n + 5 scaled unknowns of the loaded model.
+
+    J0: Jacobian to start from (e.g. the one of the previous, nearby pose), or an empty
+    (0, 0) array.  A finite-difference Jacobian (n + 5 integrations) is built only when
+    there is none or when the current one stops making progress; between rebuilds it is
+    kept up to date with Broyden updates (no extra integrations).  The root and the
+    tolerance are the same as with a full Newton step every iteration.
+    Returns x, max |residual|, and the last Jacobian (for the next call)."""
+    m = x0.shape[0]
     x = x0.copy()
     r = _load_residual(x, alpha, beta, s, seg_id, present, kx, kb, kt, segf, n, end_idx,
                        F, M, sc, segr, wC, wR, wq, hint)
     rn = np.max(np.abs(r))
     if not np.isfinite(rn):
-        return x, np.inf
-    for _ in range(max_iter):
+        return x, np.inf, np.empty((0, 0))
+    fresh = J0.shape[0] != m
+    if fresh:
         if rn < tol:
-            break
+            return x, rn, np.empty((0, 0))
         J = _load_jacobian(x, r, alpha, beta, s, seg_id, present, kx, kb, kt, segf, n,
                            end_idx, F, M, sc, 1e-7, segr, wC, wR, wq, hint)
+    else:
+        J = J0.copy()
+    it = 0
+    while it < max_iter and rn >= tol:
         if not np.all(np.isfinite(J)):
             break
         dx = np.linalg.lstsq(J, -r)[0]
         lam = 1.0
         improved = False
-        for _ls in range(12):
+        # an old (Broyden) Jacobian gets few halvings: if they fail, rebuild it instead
+        for _ls in range(12 if fresh else 3):
             xt = x + lam * dx
             rt = _load_residual(xt, alpha, beta, s, seg_id, present, kx, kb, kt, segf, n,
                                 end_idx, F, M, sc, segr, wC, wR, wq, hint)
             rtn = np.max(np.abs(rt))
             if rtn < rn:
-                x, r, rn = xt, rt, rtn
                 improved = True
                 break
             lam *= 0.5
-        if not improved:
+        if improved:
+            # Broyden ("good") update along the step taken
+            sx = xt - x
+            ss = sx @ sx
+            if ss > 0.0:
+                Js = J @ sx
+                for i in range(m):
+                    c = (rt[i] - r[i] - Js[i]) / ss
+                    for j in range(m):
+                        J[i, j] += c * sx[j]
+            slow = rtn > 0.5 * rn
+            x, r, rn = xt, rt, rtn
+            it += 1
+            if slow and not fresh and rn >= tol:
+                J = _load_jacobian(x, r, alpha, beta, s, seg_id, present, kx, kb, kt, segf,
+                                   n, end_idx, F, M, sc, 1e-7, segr, wC, wR, wq, hint)
+                fresh = True
+            else:
+                fresh = False
+        elif fresh:
             break
-    return x, rn
+        else:
+            J = _load_jacobian(x, r, alpha, beta, s, seg_id, present, kx, kb, kt, segf, n,
+                               end_idx, F, M, sc, 1e-7, segr, wC, wR, wq, hint)
+            fresh = True
+    return x, rn, J
 
 
 @njit(cache=True)
@@ -648,6 +684,7 @@ class Wall:
 
 
 _NO_WALL = (np.zeros((2, 3)), np.ones(2), np.zeros(15))
+_NO_JAC = np.empty((0, 0))     # _solve_load: no Jacobian to start from
 
 
 @dataclass
@@ -788,6 +825,7 @@ class ConcentricTubeRobot:
             raise ValueError("Tube lengths must decrease from inner to outer.")
         self._uz_guess = np.zeros(self.n)
         self._x_guess = None            # warm start of the loaded model
+        self._J_last = _NO_JAC          # its shooting Jacobian (quasi-Newton start)
         self.loads = loads
         self.wall = wall
         self._hint = np.zeros(1, dtype=np.int64)   # nearest-wall-segment cache
@@ -811,11 +849,20 @@ class ConcentricTubeRobot:
         name = "Cosserat with loads" if self.loaded else "Cosserat load-free"
         return name + (" + rigid wall contact" if self.wall is not None else "")
 
-    def clone(self) -> "ConcentricTubeRobot":
-        """Independent copy (same tubes, loads and wall), e.g. for a worker thread."""
+    def clone(self, warm: bool = False) -> "ConcentricTubeRobot":
+        """Independent copy (same tubes, loads and wall), e.g. for a worker thread.
+        warm=True also copies the warm-start state (last solution, and with a wall the
+        last pose the contact path continues from), so the copy stays on the same
+        solution branch."""
         ld = None if self.loads is None else Loads(**self.loads.__dict__)
         w = None if self.wall is None else self.wall.copy()
-        return ConcentricTubeRobot(self.tubes, self.ds, self.min_exposed, ld, w)
+        c = ConcentricTubeRobot(self.tubes, self.ds, self.min_exposed, ld, w)
+        if warm:
+            c._uz_guess = self._uz_guess.copy()
+            c._x_guess = None if self._x_guess is None else self._x_guess.copy()
+            c._q_last = None if self._q_last is None else self._q_last.copy()
+            c._J_last = self._J_last.copy()
+        return c
 
     # ---------------- joint limits ----------------
     def project(self, q: np.ndarray) -> np.ndarray:
@@ -1016,8 +1063,9 @@ class ConcentricTubeRobot:
         x[n + 3:] = mb[:2] / sc[2]
         return x
 
-    def _forward_loaded(self, q, uz_guess=None, with_stability=False,
-                        _inner=False) -> CTRState:
+    def _load_setup(self, q) -> dict:
+        """Everything the full model needs at pose q that does not depend on the
+        unknowns: integration grid, distributed loads, wall data."""
         q = np.asarray(q, dtype=float)
         n = self.n
         ld = self.loads if self.loaded else Loads()
@@ -1026,11 +1074,6 @@ class ConcentricTubeRobot:
         end_idx = np.array([int(np.argmin(np.abs(s - di))) for di in d])
         gvec = np.asarray(ld.gravity, float) * ld.density
         segf = np.ascontiguousarray((present * self.area).sum(1)[:, None] * gvec[None, :])
-        F = np.asarray(ld.tip_force, float)
-        M = np.asarray(ld.tip_moment, float)
-        sc = self._load_scales()
-        args = (alpha, beta, s, seg_id, present, kx, self.kb, self.kt, segf, n, end_idx)
-        ok_tol = 1e-8
         # wall: outer radius of the outermost tube in every grid segment
         wall = self.wall
         outer = np.array([np.max(np.nonzero(pr)[0]) if np.any(pr) else 0 for pr in present])
@@ -1038,7 +1081,75 @@ class ConcentricTubeRobot:
         segr = np.ascontiguousarray(np.column_stack(
             [self.od[outer] / 2.0, (present * self.kb).sum(1) / l0 ** 4]))
         wC, wR, wq_full = ((wall.C, wall.R, wall.wq()) if wall is not None else _NO_WALL)
-        hint = self._hint
+        return {"q": q, "alpha": alpha, "beta": beta, "s": s, "seg_id": seg_id,
+                "present": present, "kx": kx, "d": d, "end_idx": end_idx, "segf": segf,
+                "F": np.asarray(ld.tip_force, float), "M": np.asarray(ld.tip_moment, float),
+                "sc": self._load_scales(),
+                "args": (alpha, beta, s, seg_id, present, kx, self.kb, self.kt, segf, n,
+                         end_idx),
+                "W": (segr, wC, wR, wq_full, self._hint)}
+
+    def _loaded_state(self, c: dict, x, res: float, converged: bool,
+                      S: float = float("nan")) -> CTRState:
+        """Integrate the full model from the unknowns x and package the result."""
+        n = self.n
+        s, seg_id, present = c["s"], c["seg_id"], c["present"]
+        y0 = _load_y0(x, c["alpha"], c["beta"], present[seg_id[0]], self.kt, n, c["sc"])
+        Y = _integrate_load(y0, s, seg_id, present, c["kx"], self.kb, self.kt, c["segf"], n,
+                            len(s) - 1, *c["W"])
+        o = 2 * n
+        extra = {}
+        if self.wall is not None:
+            segr, wC, wR, wq_full, _ = c["W"]
+            rts = np.ascontiguousarray(segr[np.append(seg_id, seg_id[-1])])
+            fw, pen = _wall_along(np.ascontiguousarray(Y[:, o:o + 3]), rts, wC, wR, wq_full)
+            fm = np.linalg.norm(fw, axis=1)
+            extra = {"wall_force": fw, "wall_pen": pen,
+                     "contact_force": float(np.trapezoid(fm, s)),   # N, sum of |f| ds
+                     "max_pen": float(pen.max())}
+        return CTRState(
+            q=c["q"].copy(), s=s, p=Y[:, o:o + 3].copy(),
+            R=Y[:, o + 3:o + 12].reshape(-1, 3, 3).copy(),
+            psi=Y[:, :n].copy(), uz=Y[:, n:2 * n].copy(),
+            tube_end_idx=c["end_idx"], converged=converged, residual=res,
+            info={"d": c["d"], "uz0": x[:n] / c["sc"][0], "x0": x,
+                  "moment": Y[:, o + 12:o + 15].copy(), "force": Y[:, o + 15:o + 18].copy(),
+                  **extra},
+            stability=S,
+        )
+
+    def linearized_states(self, st: CTRState, Q) -> list[CTRState]:
+        """First-order states at the poses Q (near st.q) from the converged full-model
+        solution st, without solving: the unknowns follow the joints to first order,
+        x(q) = x(q0) - J^-1 [r(x(q0), q) - r(x(q0), q0)]  (J = shooting Jacobian at q0).
+        Costs one Jacobian (n + 5 integrations) plus two integrations per pose, instead
+        of a full solve per pose, and has no solver noise: for finite-difference
+        derivatives of anything computed from the state (e.g. the insertion planner).
+        Path dependence (contact) is that of st.  Full model only."""
+        if not self.full:
+            raise ValueError("linearized_states needs the full model (loads or wall).")
+        x = np.asarray(st.info["x0"], float)
+        c0 = self._load_setup(st.q)
+        r0 = _load_residual(x, *c0["args"], c0["F"], c0["M"], c0["sc"], *c0["W"])
+        J = _load_jacobian(x, r0, *c0["args"], c0["F"], c0["M"], c0["sc"], 1e-7, *c0["W"])
+        out = []
+        for q in Q:
+            c = self._load_setup(q)
+            r = _load_residual(x, *c["args"], c["F"], c["M"], c["sc"], *c["W"])
+            dx = np.linalg.lstsq(J, -(r - r0), rcond=None)[0]
+            out.append(self._loaded_state(c, x + dx, st.residual, st.converged))
+        return out
+
+    def _forward_loaded(self, q, uz_guess=None, with_stability=False,
+                        _inner=False) -> CTRState:
+        n = self.n
+        c = self._load_setup(q)
+        q = c["q"]
+        seg_id = c["seg_id"]
+        segf, F, M, sc, args = c["segf"], c["F"], c["M"], c["sc"], c["args"]
+        segr, wC, wR, wq_full, hint = c["W"]
+        ok_tol = 1e-8
+        wall = self.wall
 
         def wargs(lam=1.0):
             # continuation: the wall stiffness grows geometrically with lam (soft -> rigid)
@@ -1047,15 +1158,27 @@ class ConcentricTubeRobot:
             sc_w = 0.0 if lam <= 0.0 else 10.0 ** (-5.0 * (1.0 - lam))
             return segr, wC, wR, wall.wq(sc_w), hint
 
+        jac = {"lam": None, "J": _NO_JAC}    # Jacobian of the last homotopy step
+
         def solve(x0, it=30, lam=1.0):
             # lam < 1: loads and torsion-bending coupling scaled by lam (homotopy from
             # the load-free model at lam = 0 to the full model at lam = 1)
             a = args[:8] + (segf * lam,) + args[9:]
             sc_ = sc.copy()
             sc_[3] = lam
-            x, r = _solve_load(np.asarray(x0, float), *a, F * lam, M * lam, sc_, 1e-10, it,
-                               *wargs(lam))
-            return x, float(r)
+            # start from the Jacobian of the last solve of the full problem (a nearby
+            # pose), or of the previous homotopy step
+            J0 = self._J_last if lam >= 1.0 else (
+                jac["J"] if jac["lam"] is not None and 0 < lam - jac["lam"] <= 0.5
+                else _NO_JAC)
+            x, r, J = _solve_load(np.asarray(x0, float), *a, F * lam, M * lam, sc_, 1e-10,
+                                  it, *wargs(lam), J0)
+            r = float(r)
+            if J.shape[0] and r < ok_tol:
+                if lam >= 1.0:
+                    self._J_last = J
+                jac["lam"], jac["J"] = lam, J
+            return x, r
 
         def continue_from(free):
             """Continuation from a load-free solution (exact at lam = 0), so the
@@ -1073,9 +1196,13 @@ class ConcentricTubeRobot:
                     break
             return xb, rb
 
+        # warm starts with wall contact: a solve that has not converged after 12
+        # quasi-Newton steps rarely does (97 % converge within 12); following the joint
+        # motion in smaller steps (below) is cheaper, and is how the robot really moves
+        it_warm = 12 if wall is not None else 30
         x, res = None, np.inf
         if uz_guess is None and self._x_guess is not None:
-            x, res = solve(self._x_guess)               # warm start
+            x, res = solve(self._x_guess, it_warm)      # warm start
         if (res >= ok_tol and wall is not None and not _inner and uz_guess is None
                 and self._q_last is not None):
             # Rigid wall: the robot gets here by moving from the last solved pose, so
@@ -1093,7 +1220,7 @@ class ConcentricTubeRobot:
                         good = False
                         break
                 if good:
-                    xt, r = solve(self._x_guess)
+                    xt, r = solve(self._x_guess, it_warm)
                     if r < res:
                         x, res = xt, r
                     if res < ok_tol:
@@ -1155,28 +1282,7 @@ class ConcentricTubeRobot:
             self._uz_guess = x[:n] / sc[0]
             self._q_last = q.copy()
 
-        y0 = _load_y0(x, alpha, beta, present[seg_id[0]], self.kt, n, sc)
-        Y = _integrate_load(y0, s, seg_id, present, kx, self.kb, self.kt, segf, n,
-                            len(s) - 1, *wargs())
-        o = 2 * n
-        extra = {}
-        if wall is not None:
-            rts = np.ascontiguousarray(segr[np.append(seg_id, seg_id[-1])])
-            fw, pen = _wall_along(np.ascontiguousarray(Y[:, o:o + 3]), rts, wC, wR, wq_full)
-            fm = np.linalg.norm(fw, axis=1)
-            extra = {"wall_force": fw, "wall_pen": pen,
-                     "contact_force": float(np.trapezoid(fm, s)),   # N, sum of |f| ds
-                     "max_pen": float(pen.max())}
-        return CTRState(
-            q=q.copy(), s=s, p=Y[:, o:o + 3].copy(),
-            R=Y[:, o + 3:o + 12].reshape(-1, 3, 3).copy(),
-            psi=Y[:, :n].copy(), uz=Y[:, n:2 * n].copy(),
-            tube_end_idx=end_idx, converged=converged, residual=res,
-            info={"d": d, "uz0": x[:n] / sc[0], "x0": x,
-                  "moment": Y[:, o + 12:o + 15].copy(), "force": Y[:, o + 15:o + 18].copy(),
-                  **extra},
-            stability=S,
-        )
+        return self._loaded_state(c, x, res, converged, S)
 
     def _load_stability(self, x, args, F, M, sc, W) -> float:
         """S of the loaded model = det of the full shooting Jacobian

@@ -522,6 +522,7 @@ class InsertionPlanner:
             o.max_nfev = min(o.max_nfev, 80)
         self.model = model
         self.ch = channel
+        self._last = None          # (x, state) of the last residual evaluation
         self.lo, self.hi = model.x_bounds()
         n = model.n
         self.xscale = np.concatenate([model.L[:-1] - model.L[1:], [1.0], np.full(n, 0.02)])
@@ -531,6 +532,52 @@ class InsertionPlanner:
         m, o = self.model, self.opt
         use_stab = o.min_stability is not None
         st = m.forward(m.x_to_q(x), with_stability=use_stab)
+        self._last = (np.array(x, float), st)
+        return self._residual_of(st, x, target, reference, x_ref, w_reg)
+
+    def _jacobian(self, x, target, reference, x_ref, w_reg):
+        """Jacobian of _residual for the full model (loads / wall contact): forward
+        differences on first-order states (ConcentricTubeRobot.linearized_states) instead
+        of a full model solve per joint: cheaper, and free of solver noise."""
+        x = np.array(x, float)
+        if self._last is None or not np.array_equal(self._last[0], x):
+            self._residual(x, target, reference, x_ref, w_reg)
+        st = self._last[1]
+        r0 = self._residual_of(st, x, target, reference, x_ref, w_reg)
+        if not st.converged:
+            return self._fd_jacobian(x, r0, target, reference, x_ref, w_reg)
+        m = self.model
+        X, H = [], []
+        for j in range(len(x)):
+            h = 1e-7 * max(1.0, abs(x[j]))
+            if x[j] + h > self.hi[j]:          # stay inside the bounds
+                h = -h
+            xj = x.copy()
+            xj[j] += h
+            X.append(xj)
+            H.append(h)
+        states = m.linearized_states(st, [m.x_to_q(xj) for xj in X])
+        J = np.empty((len(r0), len(x)))
+        for j, (xj, sj) in enumerate(zip(X, states)):
+            J[:, j] = (self._residual_of(sj, xj, target, reference, x_ref, w_reg) - r0) / H[j]
+        return J
+
+    def _fd_jacobian(self, x, r0, target, reference, x_ref, w_reg):
+        """Plain forward differences with full model solves (fallback)."""
+        J = np.empty((len(r0), len(x)))
+        for j in range(len(x)):
+            h = 1e-7 * max(1.0, abs(x[j]))
+            if x[j] + h > self.hi[j]:
+                h = -h
+            xj = x.copy()
+            xj[j] += h
+            J[:, j] = (self._residual(xj, target, reference, x_ref, w_reg) - r0) / h
+        return J
+
+    def _residual_of(self, st, x, target, reference, x_ref, w_reg):
+        """The residual of one planner step for the model state st at x."""
+        m, o = self.model, self.opt
+        use_stab = o.min_stability is not None
         if o.contact:
             # the tip has to reach the depth along the channel; being pushed off the
             # centerline by the wall is allowed (weak preference for the centre)
@@ -639,7 +686,12 @@ class InsertionPlanner:
             m.forward(q_ref)        # contact states depend on the path: start at q_ref
         x0 = np.clip(m.q_to_x(q_start), self.lo + eps, self.hi - eps)
         x_ref = np.clip(m.q_to_x(q_ref), self.lo + eps, self.hi - eps)
-        sol = least_squares(self._residual, x0, args=(target, reference, x_ref, o.reg),
+        # full model (loads / wall) without the stability constraint: derivatives from
+        # first-order states, no model solve per joint (S is not linearized)
+        jac = (self._jacobian if o.contact and o.min_stability is None else "2-point")
+        self._last = None
+        sol = least_squares(self._residual, x0, jac=jac,
+                            args=(target, reference, x_ref, o.reg),
                             bounds=(self.lo, self.hi), method="trf", diff_step=1e-7,
                             xtol=1e-10, ftol=1e-10, gtol=1e-10, max_nfev=o.max_nfev)
         res = self.evaluate(m.x_to_q(sol.x), target, reference)
