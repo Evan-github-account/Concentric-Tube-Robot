@@ -7,7 +7,6 @@ requirements, then the GUI opens.
 
 ![Test bench: three tube carriages on linear stages, tip tracked by an OptiTrack motion-capture system](data/Mechanical.png)
 
-
 ## Interface
 
 One window: the tabs are on the left and the 3D view is on the right. Drag in
@@ -212,6 +211,7 @@ robot = ConcentricTubeRobot(loads=Loads(gravity=(0, -9.81, 0), tip_force=(0, 0, 
 * Checked against beam theory (straight tube: gravity sag, tip force, tip moment).
 * Stability S under loads = det of the full shooting Jacobian (equal to the
   load-free S at zero load).
+
 <p align="center"><img src="paper/figures/schematic.png" width="360" alt="Robot schematic: base frame, carriages (translation beta_i, rotation alpha_i), arc length s, gravity and tip load"></p>
 
 *Robot schematic: carriages translate (beta_i) and rotate (alpha_i) each tube; gravity and the tip load act on the tubes.*
@@ -235,6 +235,15 @@ robot = ConcentricTubeRobot(loads=Loads(gravity=(0, -9.81, 0), tip_force=(0, 0, 
   alpha1 as input.
 
 ## Insertion into a confined space (Insertion tab, `core/ctr_insert.py`)
+
+**Presets.** *Demo 3D (verified)* (the default) is a spatial 4-arc channel: the bending
+plane turns 60 deg about the channel axis at every arc (a helix-like 3D curve), arc radii
+170 / 130 / 120 / 110 mm, total turning 105 deg, 243 mm long, channel radius 12 mm.
+Verified with the tubes in `data/tubes.json`: **Plan** with the default settings inserts
+it completely (80/80 poses OK, no wall contact, clearance >= 5.6 mm, ~35 s). After
+changing the tubes it may no longer fit. The other presets (single bend, S-curve, 3D
+bend, straight) use the radius entry; with the current tubes the S-curve and the
+straight channel need the rigid-wall mode.
 
 **Channel.** Waypoints `x y z r` in mm, in the robot base frame (z = insertion
 direction, the base plate is at the origin), one per line; r is the channel radius at
@@ -302,8 +311,17 @@ is about (curvature mismatch) x l0^2, typically 0.5-2 mm; a smaller l0 gives les
 penetration but is harder to solve. Contact states depend on the path, so the model
 follows the motion from the last solved pose in small joint steps (quasi-static) when
 needed. All views (Forward sliders, replay) use this model while the option is on; the
-info line under the plot shows the contact force, the number of touching points and the
-penetration.
+info line under the plot shows the total contact force, the number of touching points
+and contact regions, the penetration, the resultant force on the robot [Fx, Fy, Fz] and
+the peak force per length.
+
+* **Force arrows**: every contact region gets an orange arrow in the 3D and 2D views,
+  pointing along the wall force and ending at the force-weighted contact centre, labelled
+  with its resultant (N); its length grows with the force (1-3 x the channel radius).
+  In a 2D view where the force points along the viewing direction a dot is drawn instead.
+* **Contact plot** (button next to *Rigid wall*): the contact force per unit length
+  (N/mm) and the model penetration along the backbone of the current pose, with the
+  tube ends marked and every contact region listed (s range, |F|, peak).
 
 The planner in wall-guided mode: the tip has to reach each depth along the channel (it
 may be pushed off the centerline: weak preference for the centre), contact is allowed,
@@ -342,7 +360,6 @@ between the tubes; the plan is open loop.
   searches for the stable solution that a real robot would settle into.
 
 ![Stability S and tip deviation while tube 2 rotates through a snap, load-free and with gravity](paper/figures/stability_sweep.png)
-
 
 ## Notes
 

@@ -1260,7 +1260,7 @@ class App:
         ttk.Combobox(f, textvariable=self.ins_preset, values=ctr_insert.PRESETS,
                      state="readonly", width=11).pack(side="left", padx=3)
         ttk.Label(f, text="radius (mm)").pack(side="left")
-        self.ins_radius = tk.StringVar(value="5")
+        self.ins_radius = tk.StringVar(value=f"{ctr_insert.DEMO_RADIUS_MM:g}")
         ttk.Entry(f, textvariable=self.ins_radius, width=5, justify="right").pack(
             side="left", padx=3)
         ttk.Button(f, text="Load", width=6, command=self.ins_load_preset).pack(side="left")
@@ -1306,6 +1306,8 @@ class App:
         e = ttk.Entry(rw, textvariable=self.ins_l0, width=4, justify="right")
         e.pack(side="left", padx=2)
         e.bind("<Return>", lambda _e: self._ins_rigid_changed())
+        ttk.Button(rw, text="Contact plot", command=self.ins_contact_plot).pack(
+            side="left", padx=(6, 0))
         ttk.Label(ch, text="On: the robot may touch the wall and is guided by it (the\n"
                            "model includes the contact forces; all views and the\n"
                            "planner use it). l0: wall model length, smaller = stiffer\n"
@@ -1448,6 +1450,8 @@ class App:
         return self.model_wall if self.model_wall is not None else self.model
 
     def ins_load_preset(self, apply=True):
+        if self.ins_preset.get() == ctr_insert.DEMO_PRESET:
+            self.ins_radius.set(f"{ctr_insert.DEMO_RADIUS_MM:g}")   # verified radius
         try:
             ch = ctr_insert.preset_channel(self.ins_preset.get(), float(self.ins_radius.get()))
         except ValueError as e:
@@ -2935,6 +2939,9 @@ class App:
                                     mew=1.2, zorder=13, picker=True, pickradius=7)
         art["wp_sel"], = ax.plot([], [], [], "o", ms=11, mfc="none", mec="#d6336c",
                                  mew=2, zorder=14)
+        art["contact_F"], = ax.plot([], [], [], color="#e8590c", lw=2.4, zorder=15,
+                                    label="contact force")
+        self._force_labels = []
         ax.legend(loc="upper left", fontsize=8)
         ax.view_init(elev=elev, azim=azim)
         self.art = art
@@ -3052,6 +3059,19 @@ class App:
                 cp = getattr(self, "_contact_pts", None)
                 if cp is not None and len(cp):
                     a.plot(cp[:, i], cp[:, j], "x", color="#cf222e", ms=6, mew=1.5)
+                for tail, head, mag in self._force_arrow_geom():
+                    if (np.hypot(head[i] - tail[i], head[j] - tail[j])
+                            < 0.2 * np.linalg.norm(head - tail)):
+                        # force along the viewing direction: a dot and the value
+                        a.plot(head[i], head[j], "o", color="#e8590c", ms=6, zorder=7)
+                        a.text(head[i], head[j], f" {mag:.2f} N", color="#e8590c",
+                               fontsize=7, fontweight="bold", clip_on=True)
+                        continue
+                    a.annotate("", xy=(head[i], head[j]), xytext=(tail[i], tail[j]),
+                               arrowprops=dict(arrowstyle="-|>", color="#e8590c", lw=2),
+                               annotation_clip=True)
+                    a.text(tail[i], tail[j], f"{mag:.2f} N", color="#e8590c", fontsize=7,
+                           fontweight="bold", clip_on=True)
             if editing:
                 W = self.channel.waypoints * MM
                 a.plot(W[:, i], W[:, j], "o", color="#495057", ms=6, mfc="white", mew=1.2,
@@ -3093,6 +3113,90 @@ class App:
         fig.tight_layout()
         self.canvas2d.draw_idle()
 
+    def _force_arrow_geom(self):
+        """[(tail, head, |F|)] in mm for the contact patches of the current pose: the
+        arrow points along the wall force and ends at the contact centre; its length
+        grows with |F| (largest patch = longest arrow)."""
+        pts = getattr(self, "_force_patches", [])
+        if not pts:
+            return []
+        # scaled to the channel: 1x (small force) to 3x (largest) the mean channel radius
+        r = float(np.mean(self.channel.r)) * MM if self.channel is not None else 5.0
+        fbig = max(pt["mag"] for pt in pts)
+        out = []
+        for pt in pts:
+            d = pt["F"] / max(pt["mag"], 1e-12)
+            length = (1.0 + 2.0 * pt["mag"] / max(fbig, 1e-12)) * r
+            head = pt["pos"] * MM
+            out.append((head - d * length, head, pt["mag"]))
+        return out
+
+    def _draw_force_arrows(self):
+        """3D view: contact force arrows with their magnitude (N)."""
+        for t in getattr(self, "_force_labels", []):
+            t.remove()
+        self._force_labels = []
+        geo = self._force_arrow_geom()
+        if not geo:
+            self._set_line("contact_F", np.empty((0, 3)))
+            return
+        nan = np.full((1, 3), np.nan)
+        lines = []
+        for tail, head, mag in geo:
+            lines += [np.array(self._arrow_pts(tail, head - tail, head=0.25)), nan]
+            self._force_labels.append(self.ax.text(*tail, f" {mag:.2f} N", color="#e8590c",
+                                                   fontsize=8, fontweight="bold",
+                                                   zorder=16))
+        self._set_line("contact_F", np.vstack(lines))
+
+    def ins_contact_plot(self):
+        """Contact force along the backbone of the current pose (wall-guided model)."""
+        if self.model_wall is None:
+            messagebox.showinfo("Contact plot", "Turn on 'Rigid wall: contact forces' "
+                                                "(Insertion tab) first.")
+            return
+        st = self.model_wall.forward(self.q)
+        if "wall_force" not in st.info:
+            return
+        s = st.s * MM
+        f = np.linalg.norm(st.info["wall_force"], axis=1) / MM      # N/mm
+        pen = np.maximum(st.info["wall_pen"], 0.0) * MM
+        patches = ctr_insert.contact_patches(st)
+        win = tk.Toplevel(self.root)
+        win.title("Contact force along the robot")
+        fig = Figure(figsize=(7.5, 6.5))
+        a1, a2 = fig.add_subplot(211), fig.add_subplot(212, sharex=None)
+        a1.plot(s, f, color="#e8590c", lw=1.5)
+        a1.fill_between(s, 0, f, color="#e8590c", alpha=0.25)
+        for k, pt in enumerate(patches):
+            a1.annotate(f"{pt['mag']:.2f} N", (pt["s"] * MM, pt["fmax"] / MM),
+                        xytext=(0, 6), textcoords="offset points", ha="center",
+                        fontsize=8, color="#b8440a", fontweight="bold")
+        a2.plot(s, pen, color="#495057", lw=1.2)
+        d = st.info["d"] * MM
+        for a in (a1, a2):
+            for i in range(self.model.n):
+                a.axvline(d[i], color=COLORS[i], ls="--", lw=0.9,
+                          label=f"end of {TUBE_NAMES[i]}" if a is a1 else None)
+            a.grid(alpha=0.3)
+            a.set_xlim(0, s[-1] * 1.02)
+        Fr = sum((pt["F"] for pt in patches), np.zeros(3))
+        a1.set_title(f"Total {st.info['contact_force']:.2f} N in {len(patches)} contact "
+                     f"region(s);  resultant on the robot [{Fr[0]:.2f}, {Fr[1]:.2f}, "
+                     f"{Fr[2]:.2f}] N", fontsize=9)
+        a1.set_ylabel("contact force per length (N/mm)")
+        a1.legend(fontsize=7, loc="upper left")
+        a2.set_ylabel("model penetration (mm)")
+        a2.set_xlabel("arc length s from the base plate (mm)")
+        fig.tight_layout()
+        self._contact_fig = fig
+        FigureCanvasTkAgg(fig, master=win).get_tk_widget().pack(fill="both", expand=True)
+        rows = "\n".join(f"  region {k + 1}: s = {pt['s0'] * MM:6.1f} - {pt['s1'] * MM:6.1f} mm,"
+                         f"  |F| = {pt['mag']:6.2f} N,  peak {pt['fmax'] / MM:.3f} N/mm"
+                         for k, pt in enumerate(patches))
+        ttk.Label(win, text=rows or "  no contact", font=("Consolas", 9),
+                  justify="left").pack(anchor="w", padx=6, pady=4)
+
     def redraw(self):
         if getattr(self, "art", None) is None:
             self._init_scene()
@@ -3128,6 +3232,7 @@ class App:
         self._draw_loads(tip)
         chan_line = ""
         self._contact_pts = empty
+        self._force_patches = []
         if self.channel is not None:
             self._set_line("chan_wall", self._chan_wall)
             self._set_line("chan_center", self.channel.C * MM)
@@ -3142,9 +3247,15 @@ class App:
             self._set_line("contact", self._contact_pts)
             if "wall_force" in st.info:          # wall-guided: contact is allowed
                 nc = int(np.sum(st.info["wall_pen"] > 0))
+                patches = ctr_insert.contact_patches(st)
+                self._force_patches = patches
+                Fr = sum((pt["F"] for pt in patches), np.zeros(3))
+                fmax = max((pt["fmax"] for pt in patches), default=0.0)
                 chan_line = (f"\nRigid wall   : contact force {st.info['contact_force']:.2f} N"
-                             f" at {nc} backbone points, max penetration "
-                             f"{max(0.0, st.info['max_pen']) * MM:.2f} mm (model)")
+                             f" at {nc} backbone points ({len(patches)} contact regions), "
+                             f"max penetration {max(0.0, st.info['max_pen']) * MM:.2f} mm"
+                             f"\n               resultant on the robot [{Fr[0]:.2f}, "
+                             f"{Fr[1]:.2f}, {Fr[2]:.2f}] N, peak {fmax / MM:.3f} N/mm")
             else:
                 chan_line = (f"\nChannel      : min clearance {cl.min * MM:.2f} mm"
                              + (f",  WALL CONTACT at {cl.n_contact} backbone points"
@@ -3153,6 +3264,7 @@ class App:
         else:
             for k in ("chan_wall", "chan_center", "contact", "waypoints", "wp_sel"):
                 self._set_line(k, empty)
+        self._draw_force_arrows()
         self.canvas.draw_idle()
         if self.plot_tabs.select() == str(self.tab2d):   # 2D drawn only while visible
             self._draw_2d(st, P)

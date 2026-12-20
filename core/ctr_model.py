@@ -792,6 +792,9 @@ class ConcentricTubeRobot:
         self.wall = wall
         self._hint = np.zeros(1, dtype=np.int64)   # nearest-wall-segment cache
         self._q_last = None                        # last converged pose (full model)
+        # wall contact: give up after the warm start and the joint-path continuation
+        # (no slow fallbacks); used by planners that try many trial poses
+        self.fast_fail = False
         self.od = np.array([t.od for t in self.tubes])
 
     @property
@@ -1082,7 +1085,7 @@ class ConcentricTubeRobot:
             dq = q - q_last
             dq[n:] = (dq[n:] + np.pi) % (2 * np.pi) - np.pi
             saved = (self._x_guess.copy(), q_last.copy(), self._uz_guess.copy())
-            for nsub in (2, 4, 8, 16):
+            for nsub in ((2, 4, 8) if self.fast_fail else (2, 4, 8, 16)):
                 good = True
                 for j in range(1, nsub):
                     stj = self._forward_loaded(q_last + dq * (j / nsub), _inner=True)
@@ -1098,14 +1101,15 @@ class ConcentricTubeRobot:
                 self._x_guess, self._q_last, self._uz_guess = (saved[0].copy(),
                                                                saved[1].copy(),
                                                                saved[2].copy())
-        if res >= ok_tol:
+        quick = wall is not None and x is not None and (_inner or self.fast_fail)
+        if res >= ok_tol and not quick:
             free = self._forward_free(q, uz_guess)
             x, res = continue_from(free)
             if res >= ok_tol:                           # direct start, full loads
                 xt, r = solve(self._load_guess(free, segf, seg_id, F, M, sc), 40)
                 if r < res:
                     x, res = xt, r
-        if res >= ok_tol:
+        if res >= ok_tol and not quick:
             # near a snap: other starting torsions
             rng = np.random.default_rng(1)
             scale = max(1.0, float(np.max(self.kappa))) * sc[0]

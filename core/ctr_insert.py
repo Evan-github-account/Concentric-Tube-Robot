@@ -233,7 +233,25 @@ def preset_channel(name: str, radius_mm: float = 5.0) -> Channel:
         return pts, t_end
 
     z = np.array([0.0, 0.0, 1.0])
-    if name == "Straight":
+    if name == DEMO_PRESET:
+        # Spatial 4-arc channel: the bending plane turns 60 deg about the channel axis at
+        # every arc (a helix-like 3D curve), radii 170 / 130 / 120 / 110 mm, total turning
+        # 105 deg, 243 mm long, channel radius 12 mm.  Verified with the tubes in
+        # data/tubes.json: full insertion with the default planner settings (80 steps,
+        # contact-free: every pose and move OK).
+        r = DEMO_RADIUS_MM
+        P = [np.zeros(3), np.array([0, 0, 5.0])]
+        t, b = z.copy(), np.array([1.0, 0.0, 0.0])
+        for R_, ang, phi in ((170.0, 20.0, 0.0), (130.0, 30.0, 60.0), (120.0, 30.0, 60.0),
+                             (110.0, 25.0, 60.0)):
+            ph = math.radians(phi)                     # turn the bending plane about t
+            b = b * math.cos(ph) + np.cross(t, b) * math.sin(ph)
+            pts, t_new = arc(P[-1], t, b, R_, ang)
+            a_ = math.radians(ang)
+            b = -math.sin(a_) * t + math.cos(a_) * b   # bending direction at the arc end
+            t = t_new
+            P = np.vstack([P, pts])
+    elif name == "Straight":
         P = np.array([[0, 0, 0], [0, 0, 90], [0, 0, 180.0]])
     elif name == "Single bend":
         P = [np.zeros(3), np.array([0, 0, 5.0])]
@@ -256,7 +274,9 @@ def preset_channel(name: str, radius_mm: float = 5.0) -> Channel:
     return Channel(W, smooth=True, name=name)
 
 
-PRESETS = ("Single bend", "S-curve", "3D bend", "Straight")
+DEMO_PRESET = "Demo 3D (verified)"
+DEMO_RADIUS_MM = 12.0
+PRESETS = (DEMO_PRESET, "Single bend", "S-curve", "3D bend", "Straight")
 
 
 # ----------------------------------------------------------------------------
@@ -307,6 +327,48 @@ def clearance(model: ConcentricTubeRobot, st: CTRState, ch: Channel,
     c = r - d - outer_radius_along(model, st, s)
     c = np.where(inside, c, np.inf)
     return Clearance(s=s, p=P, clear=c, center_dist=np.where(inside, d, 0.0), inside=inside)
+
+
+def contact_patches(st: CTRState, min_force: float = 1e-6) -> list[dict]:
+    """Wall-guided model: the contact regions of a pose.  Each run of touching backbone
+    points is one patch with
+      s0, s1 : arc length where it starts / ends (m),  s : force-weighted centre (m)
+      pos    : force-weighted centre point (m),  F : resultant force on the robot (N, 3)
+      mag    : |F| (N),  fmax : largest force per unit length in the patch (N/m)."""
+    f = st.info.get("wall_force")
+    pen = st.info.get("wall_pen")
+    if f is None or pen is None:
+        return []
+    s, P = st.s, st.p
+    on = pen > 0
+    N = len(s)
+    out = []
+    k = 0
+    while k < N:
+        if not on[k]:
+            k += 1
+            continue
+        j = k
+        while j + 1 < N and on[j + 1]:
+            j += 1
+        lo, hi = max(k - 1, 0), min(j + 1, N - 1)     # the force is ~0 at the neighbours
+        ss, ff, pp = s[lo:hi + 1], f[lo:hi + 1], P[lo:hi + 1]
+        mag = np.linalg.norm(ff, axis=1)
+        if len(ss) > 1:
+            F = np.trapezoid(ff, ss, axis=0)
+            w = float(np.trapezoid(mag, ss))
+        else:
+            F, w = np.zeros(3), 0.0
+        if w > 0:
+            pos = np.trapezoid(pp * mag[:, None], ss, axis=0) / w
+            sc = float(np.trapezoid(ss * mag, ss) / w)
+        else:
+            pos, sc = P[k].copy(), float(s[k])
+        if np.linalg.norm(F) >= min_force:
+            out.append({"s0": float(s[k]), "s1": float(s[j]), "s": sc, "pos": pos, "F": F,
+                        "mag": float(np.linalg.norm(F)), "fmax": float(mag.max())})
+        k = j + 1
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -451,6 +513,13 @@ class InsertionPlanner:
             # wall-guided: the model itself feels the channel wall
             model = model.clone()
             model.wall = Wall(channel.C, channel.r, contact_len=self.opt.contact_len)
+            model.fast_fail = True      # trial poses: no slow fallbacks
+            # every model solve is ~10-100x slower with contact: a lighter search
+            o = self.opt
+            o.restarts = min(o.restarts, 2)
+            o.depth = min(o.depth, 2)
+            o.backtracks = min(o.backtracks, 1)
+            o.max_nfev = min(o.max_nfev, 80)
         self.model = model
         self.ch = channel
         self.lo, self.hi = model.x_bounds()
@@ -618,11 +687,13 @@ class InsertionPlanner:
         best = self.step(target_a, target_b, q_prev, reference)
         w0 = (o.w_ftl, o.w_center)
         try:
+            tried = {w0}
             for wf, wc in ((0.0, w0[1]), (0.0, 0.3 * w0[1]), (0.3 * w0[0], 0.0)):
                 if best[-1].success:
                     break
-                if (wf, wc) == w0:
+                if (wf, wc) in tried:
                     continue
+                tried.add((wf, wc))
                 o.w_ftl, o.w_center = wf, wc
                 c = self.step(target_a, target_b, q_prev, reference)
                 if self._score(c) < self._score(best):
@@ -708,7 +779,10 @@ class InsertionPlanner:
                     chains = chains[:k]
                     perturb_at = k
                     continue
-                # give up: return the attempt that got deepest
+                # give up: return the attempt that got deepest, without the failed poses
+                # at its end (they cannot be executed)
+                while len(best_poses) > 1 and not best_poses[-1].success:
+                    best_poses.pop()
                 best_poses[-1].info["stalled"] = True
                 if on_step is not None:
                     on_step(k, len(targets), list(best_poses))
