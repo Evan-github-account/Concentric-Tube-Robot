@@ -3,7 +3,8 @@ Panasonic MINAS A6 (A6SG / A6SF) - Modbus RTU client
 =====================================================
 
 Reference: Panasonic "Modbus communication and Block operation Specification",
-No. SX-DSV03042 R3.1 (motor/Panasonic_MINAS-A6_Modbus_Block-operation_SX-DSV03042_R3.1.pdf).
+No. SX-DSV03042 R3.1
+(docs/datasheets/Panasonic_MINAS-A6_Modbus_Block-operation_SX-DSV03042_R3.1.pdf).
 Page numbers below ("p.xx") refer to the document's own page numbers.
 
 Supported drives: A6SG (RS485 type, product number ending in G) and A6SF

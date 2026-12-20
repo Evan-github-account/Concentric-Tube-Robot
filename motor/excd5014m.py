@@ -2,7 +2,7 @@
 大內實業 (Extion) EXCD5014M 5-phase stepper controller - Modbus RTU client
 ===========================================================================
 
-References (in this folder):
+References (in docs/datasheets/):
   EXCD5014M-ModBus-通訊協定-240111.pdf      register map ("v1.2"), examples p.9
   EXCD5014M-MANUAL-V1.4_C240502.pdf         meaning / units of every command
 

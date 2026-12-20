@@ -1,4 +1,5 @@
-"""Pack the project into a zip next to the project folder (run by pack.bat).
+"""Pack the project into a zip next to the project folder (run by pack.bat in the
+project folder).
 
 Output: <parent folder>/CTR_YYYYMMDD_HHMM.zip (a new file each time, never overwritten).
 Left out: the virtual environment, Python / numba caches, logs and zip files.
@@ -11,12 +12,12 @@ import sys
 import time
 import zipfile
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # project folder
 NAME = os.path.basename(ROOT)
 
-EXCLUDE_DIRS = {".venv", "venv", "__pycache__", ".git", ".idea", ".vscode"}
+EXCLUDE_DIRS = {".venv", "venv", "__pycache__", ".git", ".idea", ".vscode", ".pytest_cache"}
 EXCLUDE_EXT = (".pyc", ".pyo", ".nbi", ".nbc", ".log", ".zip", ".tmp")
-EXCLUDE_FILES: set[str] = set()   # paths relative to the project, e.g. "data/ctr_samples.csv"
+EXCLUDE_FILES: set[str] = set()   # relative paths, e.g. "data/examples/ctr_samples.csv"
 
 
 def collect():

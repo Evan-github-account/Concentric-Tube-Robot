@@ -1,11 +1,12 @@
 """
 Concentric Tube Robot (3 tubes, 6 DOF) - entry point.
 
-Project layout
-  core/    kinematics: forward model + stability (ctr_model), inverse kinematics (ctr_ik)
+Project layout (details in README.md)
+  core/    kinematics: forward model + stability (ctr_model), inverse kinematics (ctr_ik),
+           confined-space insertion (ctr_insert)
   neural/  neural-network forward / inverse kinematics (ctr_nn)
-  gui/     Tkinter interface (app)
-  data/    tube configuration (tubes.json) and trained network (nn_model.pt)
+  gui/     Tkinter interface (app = main window, tabs/ = one module per tab)
+  data/    settings written by the programs (tubes.json, model.json, channel.json, ...)
 """
 import os
 import sys

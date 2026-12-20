@@ -1,7 +1,7 @@
 @echo off
 REM ============================================================
 REM  One-click packing: zips the project to ..\CTR_YYYYMMDD_HHMM.zip
-REM  (without .venv, caches and logs). See pack.py.
+REM  (without .venv, caches and logs). See tools\pack.py.
 REM ============================================================
 setlocal
 cd /d "%~dp0"
@@ -21,7 +21,7 @@ if not defined PY (
     exit /b 1
 )
 
-%PY% pack.py
+%PY% tools\pack.py
 set ERR=%errorlevel%
 echo.
 pause
