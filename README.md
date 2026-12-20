@@ -15,8 +15,6 @@ be translated and rotated at its base, which gives 6 degrees of freedom.
 
 ![Simulator: Insertion tab after planning the Demo 3D channel (80/80 poses OK) and the 3D view with the channel](docs/images/screenshot.png)
 
-![Test bench: three tube carriages on linear stages, tip tracked by an OptiTrack motion-capture system](docs/images/test_bench.png)
-
 ---
 
 ## Contents
